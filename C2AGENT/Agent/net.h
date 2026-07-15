@@ -13,6 +13,8 @@
 
 
 #include "protocol.h"
+#include "crypt.h"
+#include "http.h"
 
 //send_all - keeps calling send() until all 'len' bytes are sent or error.
 //Returns true if success, false if the connection drops mid send
@@ -26,7 +28,7 @@ bool recv_all(socket_t sock, void* buf, size_t len);
 
 //send frame - serialize a MsgType + Payload into a FrameHeader and sends both
 
-bool send_frame(socket_t sock, MsgType& out_type, const void* payload, uint32_t payload_len);
+bool send_frame(socket_t sock, MsgType out_type, const void* payload, uint32_t payload_len);
 
 //recv_frame - reads FrameHeader, validates it, allocates a buffer, reads payload
 //Caller owns the returned buffer(delete[] it). Returns nullptr on error

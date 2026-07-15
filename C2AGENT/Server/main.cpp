@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include "net.h"
+#include "http.h"
 
 
 static const uint16_t LISTEN_PORT = 4444;
@@ -50,87 +51,132 @@ void platform_close_socket(socket_t sock){
 //called once per agent connection
 //Reads one frame, Handles it, sends a response, closes the connection
 
-void handle_client(socket_t client, const char* client_ip){
-    printf("[+] connection from %s\n", client_ip);
+void handle_client(socket_t client, const char* client_ip) {
+    printf("[+] HTTP connection from %s\n", client_ip);
 
-    MsgType msg_type;
-    uint8_t* buf = nullptr;
-    uint32_t len = 0;
+    // ── Read HTTP request — body contains our TLV frame ───────────────────────
+    uint8_t* http_body = nullptr;
+    uint32_t http_body_len = 0;
 
-    //Read ine frame from one agent
-    if (!recv_frame(client, msg_type, buf, len))
-    {
-        printf("[!] recv_frame failed from %s\n", client_ip);
+    if (!http_recv_request(client, http_body, http_body_len)) {
+        printf("[!] http_recv_request failed\n");
         platform_close_socket(client);
         return;
     }
-    
-    //dispatch on what we need
 
-    switch (msg_type)
-    {
-    case MsgType::CHECKIN:
-        //buf contains the hostname string, len is the length
-        //It is NOT Null terminated \0 - we print exactly len bytes
-        printf("[+] CHECKIN from %s - hostname: %.*s\n", client_ip, (int)len, (char*)buf); //so basically the useless gibberish you see %.*s means something useful 
-        //what it does it make sure that when the program is printing the hostname it doesn't print all those extra garbage in your ram :) trash analogy i know
-        delete [] buf;
-        buf = nullptr;
-        if (pending_task[0] != '\0')
-        {
-            //we have a task - send it
+    // Parse TLV frame from HTTP body
+    if (http_body_len < 5) {
+        printf("[!] HTTP body too short\n");
+        delete[] http_body;
+        platform_close_socket(client);
+        return;
+    }
+
+    MsgType  msg_type = (MsgType)http_body[0];
+    uint32_t payload_len;
+    memcpy(&payload_len, http_body + 1, 4);
+    payload_len = ntohl(payload_len);
+
+    uint8_t* payload = nullptr;
+    uint32_t plain_len = 0;
+
+    if (payload_len > 0 && payload_len <= http_body_len - 5) {
+        // Decrypt payload
+        uint8_t* plain = new uint8_t[payload_len];
+        int dec_len = aes_decrypt(http_body + 5, (int)payload_len, plain);
+        if (dec_len < 0) {
+            printf("[!] AES decrypt failed\n");
+            delete[] plain;
+            delete[] http_body;
+            platform_close_socket(client);
+            return;
+        }
+        payload   = plain;
+        plain_len = (uint32_t)dec_len;
+    }
+    delete[] http_body;
+
+    // ── Dispatch ──────────────────────────────────────────────────────────────
+    switch (msg_type) {
+
+    case MsgType::CHECKIN: {
+        printf("[+] CHECKIN from %s — hostname: %.*s\n",
+               client_ip, (int)plain_len, (char*)payload);
+        delete[] payload;
+        payload = nullptr;
+
+        if (pending_task[0] != '\0') {
+            // Encrypt and send TASK
             uint32_t task_len = (uint32_t)strlen(pending_task);
-            printf("[*] Sending task: %s\n", pending_task);
-
-            if (!send_frame(client, MsgType::TASK, pending_task, task_len))
-            {
-                printf("[!]Failed to send task\n");
+            uint8_t* enc_task = new uint8_t[task_len + 32];
+            int enc_task_len  = aes_encrypt((uint8_t*)pending_task,
+                                             (int)task_len, enc_task);
+            if (enc_task_len < 0) {
+                printf("[!] AES encrypt failed\n");
+                delete[] enc_task;
                 platform_close_socket(client);
                 return;
             }
-            //wait for result
-            MsgType result_type;
-            uint8_t* result_buf = nullptr;
-            uint32_t result_len = 0;
 
-            if (!recv_frame(client, result_type,result_buf,result_len))
-            {
-                printf("[!] Failed to receive RESULT\n");
-                platform_close_socket(client);
-                return;
+            // Build TLV frame
+            uint32_t frame_len = 5 + (uint32_t)enc_task_len;
+            uint8_t* frame     = new uint8_t[frame_len];
+            frame[0] = (uint8_t)MsgType::TASK;
+            uint32_t net_len = htonl((uint32_t)enc_task_len);
+            memcpy(frame + 1, &net_len, 4);
+            memcpy(frame + 5, enc_task, enc_task_len);
+            delete[] enc_task;
+
+            // Send as HTTP response
+            if (!http_send_response(client, frame, frame_len)) {
+                printf("[!] Failed to send TASK\n");
+            } else {
+                printf("[*] TASK sent: %s\n", pending_task);
             }
-            if (result_type  == MsgType::RESULT)
-            {
-                printf("[*] Result: \n%.*s\n", (int)result_len, (char*)result_buf);
+            delete[] frame;
+
+            // Now read the RESULT — agent sends a second HTTP POST
+            // Close this connection first — agent will reconnect for RESULT
+            // (handled by agent sending RESULT as separate beacon)
+
+        } else {
+            // Send NOOP
+            uint8_t noop_frame[5];
+            noop_frame[0] = (uint8_t)MsgType::NOOP;
+            uint32_t zero = 0;
+            memcpy(noop_frame + 1, &zero, 4);
+
+            if (!http_send_response(client, noop_frame, 5)) {
+                printf("[!] Failed to send NOOP\n");
+            } else {
+                printf("[+] NOOP sent\n");
             }
-            delete[]result_buf;
-            memset(pending_task, 0, sizeof(pending_task));
-            
-        }else
-        {
-            //No task - send NOOP
-            if (!send_frame(client, MsgType::NOOP, nullptr, 0))
-            {
-                printf("[!]Failed to send NOOP \n");
-            }else
-            {
-                printf("[+] NOOP sent \n");
-            }
-            
         }
         break;
-    case MsgType::TASK:
-        //Agent is sending command output
-        printf("[*]RESULT from %s:\n%.*s\n", client_ip, (int)len, (char*)buf);
-        break;
-    default:
-        printf("[!] Unknown message type: 0x%02x\n", (uint8_t)msg_type);
+    }
+
+    case MsgType::RESULT: {
+        printf("[*] RESULT from %s:\n%.*s\n",
+               client_ip, (int)plain_len, (char*)payload);
+        delete[] payload;
+
+        // Send empty 200 OK to acknowledge
+        uint8_t ack[5];
+        ack[0] = (uint8_t)MsgType::NOOP;
+        uint32_t zero = 0;
+        memcpy(ack + 1, &zero, 4);
+        http_send_response(client, ack, 5);
+
+        memset(pending_task, 0, sizeof(pending_task));
         break;
     }
-    //Always free the buffer recv_frame allocated 
-    //i said this before no GC is crazy
-    //with great power comes great responsibility type shi
-    delete[]buf;
+
+    default:
+        printf("[!] Unknown message type: 0x%02x\n", (uint8_t)msg_type);
+        delete[] payload;
+        break;
+    }
+
     platform_close_socket(client);
 }
 

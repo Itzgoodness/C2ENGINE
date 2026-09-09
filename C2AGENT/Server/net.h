@@ -13,6 +13,8 @@
 
 
 #include "protocol.h"
+#include "crypt.h"
+
 
 //send_all - keeps calling send() until all 'len' bytes are sent or error.
 //Returns true if success, false if the connection drops mid send

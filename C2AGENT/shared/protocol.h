@@ -3,7 +3,7 @@
 //Defines the wire format - every byte on the network comes from here.
 
 
-#pragma once //remov
+#pragma once //Makes the preprocessor or compilor add this header file only once
 
 #include <cstdint>//uint8_t, uint32_t - exact width types, never assume in size
 
@@ -16,6 +16,12 @@ enum class MsgType : uint8_t {
     TASK = 0x02, //Server -> Agent : "Here is a task for you"
     RESULT = 0x03, //Agent -> server : "Command run her's the output"
     NOOP = 0x04, //Server -> Agent : "Nothing to do go and sleep"
+};
+
+enum class AgentOS : uint8_t{
+    OTHER = 0,
+    WINDOWS = 1,
+    LINUX = 2
 };
 
 

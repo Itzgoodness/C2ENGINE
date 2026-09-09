@@ -50,24 +50,23 @@ bool recv_all(socket_t sock, void* buf, size_t len){
 }
 
 //-----send_frame-----------------------
-bool send_frame(socket_t sock, MsgType type, const void* payload, uint32_t payload_len){
+bool send_frame(socket_t sock, MsgType out_type, const void* payload, uint32_t payload_len){
     FrameHeader hdr;
-    hdr.msg_type = static_cast<uint8_t>(type);
-    hdr.length = htonl(payload_len); //convert the network byte order before sending 
-    //send header first, then payload
-    //two separate send_all calls is fine - TCP will often merge them (Nagle's alogrithm)
+    hdr.msg_type = static_cast<uint8_t>(out_type);
+    hdr.length = htonl(payload_len);
 
+    // Always send the header — every frame has one
     if (!send_all(sock, &hdr, sizeof(hdr))) return false;
 
-    if (payload_len > 0)
-    {
-        return false;
+    // Only send payload bytes if there are any
+    if (payload_len > 0) {
+        if (!send_all(sock, payload, payload_len)) return false;
     }
     return true;    
 }
 
 //-------------recv_frame-----------------------------------------------------
-bool recv_all(socket_t sock, MsgType& out_type, uint8_t*& out_buf, uint32_t& out_len){
+bool recv_frame(socket_t sock, MsgType& out_type, uint8_t*& out_buf, uint32_t& out_len){
     FrameHeader hdr;
 
     if (!recv_all(sock, &hdr, sizeof(hdr)))
@@ -85,7 +84,7 @@ bool recv_all(socket_t sock, MsgType& out_type, uint8_t*& out_buf, uint32_t& out
     if (out_len == 0)
     {
         out_buf = nullptr;
-        return false;
+        return true;
     }
     
     out_buf = new uint8_t[out_len];
